@@ -1,0 +1,114 @@
+pub fn decode16(bits: Int64) -> Float {
+  decode(bits, 10, 15)
+}
+
+pub fn decode32(bits: Int64) -> Float {
+  decode(bits, 23, 127)
+}
+
+pub fn decode64(bits: Int64) -> Float {
+  decode(bits, 52, 1023)
+}
+
+pub fn encode32(x: Float) -> Int64 {
+  encode(x, 23, 127)
+}
+
+pub fn encode64(x: Float) -> Int64 {
+  encode(x, 52, 1023)
+}
+
+# Float has no bit casts. Scale by exact powers of two, keeping
+# intermediates normal until the last step for subnormal numbers.
+fn scale(x: Float, power: Int) -> Float {
+  if power >= 32 {
+    scale(x * 4294967296.0, power - 32)
+  } else if power <= -32 {
+    scale(x / 4294967296.0, power + 32)
+  } else if power > 0 {
+    scale(x * 2.0, power - 1)
+  } else if power < 0 {
+    scale(x / 2.0, power + 1)
+  } else {
+    x
+  }
+}
+
+fn decode(bits: Int64, width: Int, bias: Int) -> Float {
+  unit = Int64.shift_left(1, width)
+  exponent = Int.bit_and(Int64.to_int(Int64.shift_right_unsigned(bits, width)), bias * 2 + 1)
+  mantissa = Int64.bit_and(bits, unit - 1)
+  high = Int64.to_int(Int64.shift_right_unsigned(mantissa, 26))
+  low = Int64.to_int(Int64.bit_and(mantissa, 67108863))
+  fraction = scale(Float.from_int(high) * 67108864.0 + Float.from_int(low), -width)
+  magnitude = if exponent == bias * 2 + 1 {
+    if mantissa == 0 { 1.0 / 0.0 } else { 0.0 / 0.0 }
+  } else if exponent == 0 {
+    scale(fraction, 1 - bias)
+  } else {
+    scale(1.0 + fraction, exponent - bias)
+  }
+  sign = Int64.shift_left(Int64.from_int(2 * bias + 2), width)
+  if Int64.bit_and(bits, sign) != 0 { -magnitude } else { magnitude }
+}
+
+fn normalize(x: Float, exponent: Int, limit: Int) -> (Float, Int) {
+  if x >= 2.0 && exponent < limit {
+    if x >= 4294967296.0 && exponent + 32 <= limit {
+      normalize(x / 4294967296.0, exponent + 32, limit)
+    } else {
+      normalize(x / 2.0, exponent + 1, limit)
+    }
+  } else if x < 1.0 && exponent > 1 {
+    if x * 4294967296.0 < 1.0 && exponent > 32 {
+      normalize(x * 4294967296.0, exponent - 32, limit)
+    } else {
+      normalize(x * 2.0, exponent - 1, limit)
+    }
+  } else {
+    (x, exponent)
+  }
+}
+
+fn significand(x: Float, width: Int) -> Int64 {
+  if width == 52 {
+    high = x * 67108864.0
+    whole = Float.floor(high)
+    low = Float.floor((high - Float.from_int(whole)) * 67108864.0)
+    Int64.shift_left(Int64.from_int(whole), 26) + Int64.from_int(low)
+  } else {
+    # Binary32 rounds to nearest, breaking ties toward an even significand.
+    scaled = x * 8388608.0
+    whole = Float.floor(scaled)
+    rest = scaled - Float.from_int(whole)
+    if rest > 0.5 || (rest == 0.5 && whole % 2 == 1) {
+      Int64.from_int(whole + 1)
+    } else {
+      Int64.from_int(whole)
+    }
+  }
+}
+
+fn encode(x: Float, width: Int, bias: Int) -> Int64 {
+  limit = bias * 2 + 1
+  infinity = Int64.shift_left(Int64.from_int(limit), width)
+  sign = if x < 0.0 || (x == 0.0 && 1.0 / x < 0.0) {
+    Int64.shift_left(Int64.from_int(limit + 1), width)
+  } else {
+    Int64.from_int(0)
+  }
+  if Float.is_nan(x) {
+    infinity + Int64.shift_left(1, width - 1)
+  } else if x == 0.0 {
+    sign
+  } else {
+    (normalized, exponent) = normalize(Float.abs(x), bias, limit)
+    # Include the implicit leading bit so rounding can carry into the exponent.
+    bits = if exponent == limit {
+      infinity
+    } else {
+      Int64.shift_left(Int64.from_int(exponent - 1), width) + significand(normalized, width)
+    }
+    Int64.bit_or(sign, bits)
+  }
+}

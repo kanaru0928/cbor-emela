@@ -1,5 +1,75 @@
 # cbor-emela
 
-A planned [Concise Binary Object Representation (CBOR)](https://www.rfc-editor.org/rfc/rfc8949) library for Emela.
+A [CBOR](https://www.rfc-editor.org/rfc/rfc8949) library for Emela 0.29.2 with no external dependencies.
+It reads one item into a recursive value and writes definite-length CBOR.
 
-This repository currently contains only documentation.
+## Usage
+
+The Pome name is `github.com/kanaru0928/cbor-emela`.
+Import it as `CborEmela` in a dependent Pome or as `Lib` in this repository's tests.
+The supported API is in the root module.
+Modules under `CborEmela.Internal` may change without notice.
+
+```emela
+import CborEmela.{Value, InvalidCbor, Tagged, Integer}
+import Std.Bytes.{Bytes}
+
+fn round_trip(body: Bytes) -> Bytes fails InvalidCbor {
+  value = CborEmela.parse(body, 16777216, 128)
+  CborEmela.encode(value, 16777216, 128)
+}
+
+fn main() {
+  body = Bytes.hex("c101")
+  assert CborEmela.parse(body, 2, 2) == Tagged(1, Integer(1))
+  assert round_trip(body) == body
+}
+```
+
+## API
+
+```emela
+pub error InvalidCbor
+
+pub enum Value {
+  NullValue
+  Boolean(value: Bool)
+  Integer(value: Int64)
+  Single(value: Float)
+  Double(value: Float)
+  Binary(value: Bytes)
+  Text(value: String)
+  ArrayValue(items: List[Value])
+  ObjectValue(fields: List[(String, Value)])
+  Tagged(tag: Int64, item: Value)
+} derive Eq
+
+pub fn parse(body: Bytes, max_bytes: Int, max_depth: Int) -> Value fails InvalidCbor
+pub fn encode(value: Value, max_bytes: Int, max_depth: Int) -> Bytes fails InvalidCbor
+```
+
+Both limits are required, positive and inclusive.
+`max_bytes` counts encoded bytes, including headers.
+The root has depth 1.
+Array elements, map values and tagged items each add one level.
+String chunks do not add depth.
+Callers must separately bound the input while receiving it.
+
+- Integers cover the signed 64-bit range.
+  Tags accept nonnegative `Int64` numbers and leave their interpretation to the caller.
+- Maps preserve field order and require unique UTF-8 text keys.
+  Byte strings stay binary.
+  Each chunk of an indefinite text string must independently contain valid UTF-8.
+- The decoder accepts definite and indefinite strings, arrays and maps.
+  The encoder uses definite lengths and the shortest integer, tag and length headers.
+  Undefined decodes to `NullValue`, which encodes as null.
+- Half precision expands to `Single`.
+  `Single` writes binary32 with ties rounded to even, and `Double` writes binary64.
+  Signed zero and infinities survive conversion.
+  NaNs encode as quiet NaNs without preserving their sign or payload.
+- Malformed input, trailing data, unsupported values, duplicate keys and limit violations raise `InvalidCbor`.
+
+## Verification
+
+Run `emela check` and `emela test`.
+Tests include [RFC 8949 Appendix A](https://www.rfc-editor.org/rfc/rfc8949#appendix-A) examples, invalid encodings, limit boundaries and deeply nested values.
