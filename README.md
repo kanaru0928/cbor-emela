@@ -87,3 +87,31 @@ A vector counts as supported if decoding and re-encoding reproduce the input byt
 For example, undefined (`f7`) counts as unsupported because it becomes null (`f6`).
 The percentage is informational.
 An incomplete measurement or a failure in the regular test suite fails CI.
+
+### CBOR Working Group vectors
+
+CI also runs the [CBOR Working Group suite](https://github.com/cbor-wg/cbor-test-vectors/tree/7e84843b646676a715d4da21c719f263e4c43440/tests) separately.
+Its 1,381 vectors overlap with the older Appendix A examples.
+The summary reports three independent pass rates, and the expandable lists identify failures by file and one-based case number.
+
+- **Decode** compares 1,334 inputs with the supplied values.
+  Float comparisons distinguish signed zero and accept any NaN payload.
+- **Encode** encodes the supplied values for the 693 cases where the suite expects identical bytes.
+- **Reject** checks that 47 negative cases raise `InvalidCbor`.
+
+These rates measure agreement with the selected vectors.
+RFC 8949 requirements do not map one-to-one to these cases.
+Unsupported values count as failures.
+For example, the library preserves tags instead of interpreting tagged integers or validating date contents.
+As with the older suite, only measurement errors fail the coverage step.
+
+The fixture converter uses Node.js 24 and `cbor2` to read the suite's CBOR files.
+Emela checks the original inputs against the converted expectations.
+Run the following commands from the repository root.
+
+```sh
+npm ci --prefix scripts/wg --ignore-scripts
+mkdir -p target/wg
+curl -fsSL https://codeload.github.com/cbor-wg/cbor-test-vectors/tar.gz/7e84843b646676a715d4da21c719f263e4c43440 | tar -xz --strip-components=1 -C target/wg
+node scripts/wg/fixtures.mjs target/wg/tests | emela run src/internal/wg_coverage.emel
+```

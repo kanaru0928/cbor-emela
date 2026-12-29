@@ -1,0 +1,134 @@
+import Lib.{
+  Value,
+  Integer,
+  Single,
+  Double,
+  NullValue,
+  Boolean,
+  Text,
+  Binary,
+  ArrayValue,
+  ObjectValue,
+  Tagged,
+  InvalidCbor,
+}
+import Std.Bytes
+import Std.Console.{Console}
+import Std.Dynamic.{Dynamic, Items, Null, Bool, DecodeError}
+import Std.Dynamic.Number.{OutOfRange}
+import Std.Json
+import Std.Process.{Process, Stdin}
+
+error Unsupported
+
+fn field(pair: Dynamic) -> (String, Value) fails Unsupported {
+  pair match {
+    Items([key, item]) -> (
+      Dynamic.string(key) escape { DecodeError(..) -> fail Unsupported },
+      expected(item),
+    )
+    _ -> panic("invalid map entry")
+  }
+}
+
+fn expected(item: Dynamic) -> Value fails Unsupported {
+  item match {
+    Null    -> NullValue
+    Bool(b) -> Boolean(b)
+    Items([kind, ..parts]) -> {
+      (Dynamic.string(kind), parts) match {
+        ("integer", [n])  -> Integer(Number.to_int64(Number.parse(Dynamic.string(n))))
+        ("single", [n])   -> Single(Float.parse(Dynamic.string(n)))
+        ("double", [n])   -> Double(Float.parse(Dynamic.string(n)))
+        ("bytes", [hex])  -> Binary(Bytes.hex(Dynamic.string(hex)))
+        ("array", xs)     -> ArrayValue(List.map(xs, expected))
+        ("map", pairs)    -> ObjectValue(List.map(pairs, field))
+        ("tag", [n, inner]) -> Tagged(
+          Number.to_int64(Number.parse(Dynamic.string(n))),
+          expected(inner),
+        )
+        ("simple", [_])   -> fail Unsupported
+        ("undefined", []) -> fail Unsupported
+        _                 -> panic("invalid WG fixture")
+      }
+    }
+    _       -> Text(Dynamic.string(item))
+  } escape {
+    OutOfRange(..)  -> fail Unsupported
+    DecodeError(..) -> panic("invalid WG value")
+    ParseError(..)  -> panic("invalid WG number")
+  }
+}
+
+# Float width may change in non-preferred encodings. Signed zero still matters.
+fn same_float(a: Float, b: Float) -> Bool {
+  if a == 0.0 && b == 0.0 { 1.0 / a == 1.0 / b } else { Float.compare(a, b) == Equal }
+}
+
+fn matches(actual: Value, wanted: Value) -> Bool {
+  (actual, wanted) match {
+    (Single(a), Single(b)) -> same_float(a, b)
+    (Single(a), Double(b)) -> same_float(a, b)
+    (Double(a), Single(b)) -> same_float(a, b)
+    (Double(a), Double(b)) -> same_float(a, b)
+    _                      -> actual == wanted
+  }
+}
+
+type Check(label: String, name: String, passed: Bool)
+
+fn check(item: Dynamic) {
+  name = Dynamic.field(item, "name", Dynamic.string)
+  input = Bytes.hex(Dynamic.field(item, "hex", Dynamic.string))
+  actual = Some(Lib.parse(input, 65536, 2048)) escape { InvalidCbor -> None }
+  if Dynamic.field(item, "fail", Dynamic.bool) {
+    [Check("Reject", name, Option.is_none(actual))]
+  } else {
+    wanted = Some(expected(Dynamic.field(item, "decoded", |x| x))) escape { Unsupported -> None }
+    decoded = (actual, wanted) match {
+      (Some(a), Some(b)) -> matches(a, b)
+      _                  -> False
+    }
+    result = Check("Decode", name, decoded)
+    if Dynamic.field(item, "roundtrip", Dynamic.bool) {
+      encoded = wanted match {
+        Some(value) -> (Lib.encode(value, 65536, 2048) == input) escape { InvalidCbor -> False }
+        None        -> False
+      }
+      [result, Check("Encode", name, encoded)]
+    } else {
+      [result]
+    }
+  }
+}
+
+fn main() {
+  with Process {
+    stdin <- Stdin
+    console <- Console
+    vectors = Dynamic.items(Json.parse(stdin.read_text()), 1381)
+    checks = List.flat_map(vectors, check)
+    console.print_line("## CBOR Working Group test vectors (RFC 8949)\n")
+    console.print_line("| Check | Passed | Failed | Pass rate |\n|---|---:|---:|---:|")
+    groups = [("Decode", 1334), ("Encode", 693), ("Reject", 47)]
+    List.each(groups, |(label, total)| {
+      group = List.filter(checks, |c| c.label == label)
+      assert List.length(group) == total
+      failed = List.filter(group, |c| !c.passed)
+      count = List.length(failed)
+      passed = total - count
+      tenths = (passed * 1000 + total / 2) / total
+      console.print_line(
+        "| #{label} | #{passed}/#{total} | #{count} | #{tenths / 10}.#{tenths % 10}% |",
+      )
+    })
+    List.each(groups, |(label, _)| {
+      failed = List.filter(checks, |c| c.label == label && !c.passed)
+      if List.length(failed) > 0 {
+        console.print_line("\n<details><summary>#{label} failures</summary>\n")
+        List.each(failed, |c| console.print_line("- `#{c.name}`"))
+        console.print_line("\n</details>")
+      }
+    })
+  }
+}

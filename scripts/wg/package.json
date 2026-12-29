@@ -1,0 +1,7 @@
+{
+  "name": "cbor-wg-fixtures",
+  "private": true,
+  "dependencies": {
+    "cbor2": "2.2.1"
+  }
+}
