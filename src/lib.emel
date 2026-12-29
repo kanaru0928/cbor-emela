@@ -1,4 +1,7 @@
 import Internal.Ieee754
+import Internal.Reader
+import Internal.Wire.{Malformed, require, byte, Small, Large}
+import Internal.Writer.{Output, header, emit}
 import Std.Bytes.{Bytes}
 import Std.Set.{Set}
 
@@ -23,68 +26,23 @@ pub enum Value {
   Tagged(tag: Int64, item: Value)
 } derive Eq
 
-fn require(ok: Bool) -> () fails InvalidCbor {
-  if !ok { fail InvalidCbor }
+## Read exactly one item. The root has depth one, including a scalar root.
+pub fn parse(body: Bytes, max_bytes: Int, max_depth: Int) -> Value fails InvalidCbor {
+  {
+    require(max_bytes > 0 && Bytes.size(body) <= max_bytes && max_depth > 0)
+    read(body, 0, max_depth, [], None)
+  } escape { Malformed -> fail InvalidCbor }
 }
 
-fn byte(body: Bytes, pos: Int) -> Int fails InvalidCbor {
-  Bytes.get(body, pos) |> Option.or_fail(InvalidCbor)
+## Write definite lengths, preserving field order and the selected float width.
+pub fn encode(value: Value, max_bytes: Int, max_depth: Int) -> Bytes fails InvalidCbor {
+  {
+    require(max_bytes > 0 && max_depth > 0)
+    encode_value(value, max_bytes, max_depth)
+  } escape { Malformed -> fail InvalidCbor }
 }
 
-fn read_bits(body: Bytes, pos: Int, count: Int, acc: Int64) -> (Int64, Int) fails InvalidCbor {
-  if count == 0 {
-    (acc, pos)
-  } else {
-    next = Int64.bit_or(Int64.shift_left(acc, 8), Int64.from_int(byte(body, pos)))
-    read_bits(body, pos + 1, count - 1, next)
-  }
-}
-
-fn argument(body: Bytes, pos: Int, info: Int) -> (Int64, Int) fails InvalidCbor {
-  if info < 24 {
-    (Int64.from_int(info), pos)
-  } else {
-    require(info <= 27)
-    (n, end) = read_bits(body, pos, Int.shift_left(1, info - 24), 0)
-    require(n >= 0)
-    (n, end)
-  }
-}
-
-fn chunk(body: Bytes, pos: Int, info: Int) -> (Bytes, Int) fails InvalidCbor {
-  (length, start) = argument(body, pos, info)
-  require(length <= Int64.from_int(Bytes.size(body) - start))
-  end = start + Int64.to_int(length)
-  (Bytes.slice(body, start, end), end)
-}
-
-fn chunks(body: Bytes, pos: Int, major: Int, parts: List[Bytes]) -> (Bytes, Int) fails InvalidCbor {
-  head = byte(body, pos)
-  if head == 255 {
-    (Bytes.concat(List.reverse(parts)), pos + 1)
-  } else {
-    require(head / 32 == major)
-    (data, end) = chunk(body, pos + 1, head % 32)
-    # A code point may not span two text chunks.
-    if major == 3 { require(Bytes.decode_utf8(data) != None) }
-    chunks(body, end, major, [data, ..parts])
-  }
-}
-
-fn string_bytes(body: Bytes, pos: Int, major: Int, info: Int) -> (Bytes, Int) fails InvalidCbor {
-  if info == 31 {
-    chunks(body, pos, major, [])
-  } else {
-    chunk(body, pos, info)
-  }
-}
-
-fn read_text(body: Bytes, pos: Int, info: Int) -> (String, Int) fails InvalidCbor {
-  (data, end) = string_bytes(body, pos, 3, info)
-  (Bytes.decode_utf8(data) |> Option.or_fail(InvalidCbor), end)
-}
-
-fn simple(body: Bytes, pos: Int, info: Int) -> (Value, Int) fails InvalidCbor {
+fn read_simple(body: Bytes, pos: Int, info: Int) -> (Value, Int) fails Malformed {
   info match {
     20                -> (Boolean(False), pos)
     21                -> (Boolean(True), pos)
@@ -96,12 +54,7 @@ fn simple(body: Bytes, pos: Int, info: Int) -> (Value, Int) fails InvalidCbor {
       (Simple(code), pos + 1)
     }
     _ where info >= 25 && info <= 27 -> {
-      (bits, end) = read_bits(body, pos, Int.shift_left(1, info - 24), 0)
-      x = info match {
-        25 -> Ieee754.decode16(bits)
-        26 -> Ieee754.decode32(bits)
-        _  -> Ieee754.decode64(bits)
-      }
+      (x, end) = Wire.float_at(body, pos, info)
       value = if Float.is_nan(x) {
         NaNBits(Bytes.slice(body, pos, end))
       } else {
@@ -114,27 +67,21 @@ fn simple(body: Bytes, pos: Int, info: Int) -> (Value, Int) fails InvalidCbor {
       (value, end)
     }
     _ where info < 20 -> (Simple(info), pos)
-    _                 -> fail InvalidCbor
+    _                 -> fail Malformed
   }
 }
 
-# CBOR stores -1 - n for negative integers, including tag 3.
-fn integer(negative: Bool, data: Bytes, start: Int) -> Value fails InvalidCbor {
-  size = Bytes.size(data) - start
-  if size > 0 && byte(data, start) == 0 {
-    integer(negative, data, start + 1)
-  } else if size > 8 || (size == 8 && byte(data, start) >= 128) {
-    BigInteger(negative, if start == 0 { data } else { Bytes.slice(data, start, Bytes.size(data)) })
-  } else {
-    (n, _) = read_bits(data, start, size, 0)
-    Integer(if negative { Int64.bit_not(n) } else { n })
+fn integer(negative: Bool, data: Bytes) -> Value fails Malformed {
+  Wire.magnitude(data) match {
+    Small(n)     -> Integer(if negative { Int64.bit_not(n) } else { n })
+    Large(bytes) -> BigInteger(negative, bytes)
   }
 }
 
-fn tagged(tag: Int64, value: Value) -> Value fails InvalidCbor {
+fn tagged(tag: Int64, value: Value) -> Value fails Malformed {
   (tag, value) match {
     (0, Text(_))      -> Tagged(tag, value)
-    (0, _)            -> fail InvalidCbor
+    (0, _)            -> fail Malformed
     (1, item) -> {
       valid = item match {
         Integer(_)       -> True
@@ -148,8 +95,8 @@ fn tagged(tag: Int64, value: Value) -> Value fails InvalidCbor {
       require(valid)
       Tagged(tag, item)
     }
-    (2, Binary(data)) -> integer(False, data, 0)
-    (3, Binary(data)) -> integer(True, data, 0)
+    (2, Binary(data)) -> integer(False, data)
+    (3, Binary(data)) -> integer(True, data)
     _                 -> Tagged(tag, value)
   }
 }
@@ -176,16 +123,31 @@ fn decrement(count: Option[Int]) -> Option[Int] {
   Option.map(count, |n| n - 1)
 }
 
-fn done(body: Bytes, pos: Int, count: Option[Int]) -> Bool {
-  count == Some(0) || (count == None && Bytes.get(body, pos) == Some(255))
-}
-
-fn after_end(pos: Int, count: Option[Int]) -> Int {
-  if count == None { pos + 1 } else { pos }
+fn read_scalar(body: Bytes, start: Int, major: Int, info: Int) -> (Value, Int) fails Malformed {
+  major match {
+    _ where major <= 1 && info == 27 -> {
+      require(Bytes.size(body) - start >= 8)
+      (integer(major == 1, Bytes.slice(body, start, start + 8)), start + 8)
+    }
+    _ where major <= 1 -> {
+      (n, end) = Reader.argument(body, start, info)
+      (Integer(if major == 0 { n } else { Int64.bit_not(n) }), end)
+    }
+    2 -> {
+      (data, end) = Reader.string_bytes(body, start, 2, info)
+      (Binary(data), end)
+    }
+    3 -> {
+      (text, end) = Reader.read_text(body, start, info)
+      (Text(text), end)
+    }
+    7 -> read_simple(body, start, info)
+    _ -> fail Malformed
+  }
 }
 
 fn read(body: Bytes, pos: Int, depth: Int, frames: List[Frame], ready: Option[Value]) -> Value
-  fails InvalidCbor {
+  fails Malformed {
   (ready, frames) match {
     (Some(value), []) -> {
       require(pos == Bytes.size(body))
@@ -205,17 +167,19 @@ fn read(body: Bytes, pos: Int, depth: Int, frames: List[Frame], ready: Option[Va
       next = if count == Some(1) && fields == [] {
         seen
       } else {
-        id = Bytes.to_hex(encode(key, Bytes.size(body), depth))
+        id = Bytes.to_hex(encode_value(key, Bytes.size(body), depth))
         require(!Set.contains(seen, id))
         Set.insert(seen, id)
       }
       read(body, pos, depth, [Fields(count, fields, next, Some(key)), ..rest], None)
     }
-    (None, [Sequence(count, items), ..rest]) where done(body, pos, count) -> {
-      read(body, after_end(pos, count), depth + 1, rest, Some(ArrayValue(List.reverse(items))))
+    (None, [Sequence(count, items), ..rest]) where Reader.done(body, pos, count) -> {
+      end = Reader.after_end(pos, count)
+      read(body, end, depth + 1, rest, Some(ArrayValue(List.reverse(items))))
     }
-    (None, [Fields(count, fields, _, None), ..rest]) where done(body, pos, count) -> {
-      read(body, after_end(pos, count), depth + 1, rest, Some(map_value(List.reverse(fields))))
+    (None, [Fields(count, fields, _, None), ..rest]) where Reader.done(body, pos, count) -> {
+      end = Reader.after_end(pos, count)
+      read(body, end, depth + 1, rest, Some(map_value(List.reverse(fields))))
     }
     (None, _) -> {
       require(depth > 0)
@@ -224,93 +188,21 @@ fn read(body: Bytes, pos: Int, depth: Int, frames: List[Frame], ready: Option[Va
       info = head % 32
       start = pos + 1
       if major == 4 || major == 5 {
-        (count, end) = if info == 31 {
-          (None, start)
-        } else {
-          (length, offset) = argument(body, start, info)
-          min_size = if major == 4 { 1 } else { 2 }
-          require(length <= Int64.from_int((Bytes.size(body) - offset) / min_size))
-          (Some(Int64.to_int(length)), offset)
-        }
+        (count, end) = Reader.count(body, start, major, info)
         frame = if major == 4 { Sequence(count, []) } else { Fields(count, [], Set.empty(), None) }
         read(body, end, depth - 1, [frame, ..frames], None)
       } else if major == 6 {
-        (tag, end) = argument(body, start, info)
+        (tag, end) = Reader.argument(body, start, info)
         read(body, end, depth - 1, [Tag(tag), ..frames], None)
       } else {
-        (item, end) = if major <= 1 && info == 27 {
-          require(Bytes.size(body) - start >= 8)
-          (integer(major == 1, Bytes.slice(body, start, start + 8), 0), start + 8)
-        } else if major <= 1 {
-          (n, offset) = argument(body, start, info)
-          (Integer(if major == 0 { n } else { Int64.bit_not(n) }), offset)
-        } else if major == 7 {
-          simple(body, start, info)
-        } else if major == 2 {
-          (data, offset) = string_bytes(body, start, 2, info)
-          (Binary(data), offset)
-        } else {
-          (text, offset) = read_text(body, start, info)
-          (Text(text), offset)
-        }
+        (item, end) = read_scalar(body, start, major, info)
         read(body, end, depth, frames, Some(item))
       }
     }
   }
 }
 
-## Read exactly one item. The root has depth one, including a scalar root.
-pub fn parse(body: Bytes, max_bytes: Int, max_depth: Int) -> Value fails InvalidCbor {
-  require(max_bytes > 0 && Bytes.size(body) <= max_bytes && max_depth > 0)
-  read(body, 0, max_depth, [], None)
-}
-
-type Output(left: Int, parts: List[Bytes])
-
-fn append(out: Output, data: Bytes) -> Output fails InvalidCbor {
-  size = Bytes.size(data)
-  require(size <= out.left)
-  Output(out.left - size, [data, ..out.parts])
-}
-
-fn octets(bits: Int64, count: Int, tail: List[Int]) -> List[Int] {
-  if count == 0 {
-    tail
-  } else {
-    low = Int.bit_and(Int64.to_int(bits), 255)
-    octets(Int64.shift_right_unsigned(bits, 8), count - 1, [low, ..tail])
-  }
-}
-
-fn emit(out: Output, head: Int, bits: Int64, count: Int) -> Output fails InvalidCbor {
-  require(out.left > count)
-  data = Bytes.from_list([head, ..octets(bits, count, [])]) |> Option.or_fail(InvalidCbor)
-  append(out, data)
-}
-
-fn header(out: Output, major: Int, n: Int64) -> Output fails InvalidCbor {
-  require(n >= 0)
-  base = major * 32
-  if n < 24 {
-    emit(out, base + Int64.to_int(n), 0, 0)
-  } else if n < 256 {
-    emit(out, base + 24, n, 1)
-  } else if n < 65536 {
-    emit(out, base + 25, n, 2)
-  } else if n < Int64.shift_left(1, 32) {
-    emit(out, base + 26, n, 4)
-  } else {
-    emit(out, base + 27, n, 8)
-  }
-}
-
-fn write_text(out: Output, text: String) -> Output fails InvalidCbor {
-  size = String.byte_size(text)
-  next = header(out, 3, Int64.from_int(size))
-  require(size <= next.left)
-  append(next, Bytes.encode_utf8(text))
-}
-
+# KeyEnd restores the outer output after collecting one encoded map key for duplicate checks.
 enum Work {
   Item(Value, Int)
   Items(List[Value], Int)
@@ -319,7 +211,11 @@ enum Work {
   Pairs(List[(String, Value)], Int, Set[String])
 }
 
-fn write(out: Output, work: List[Work]) -> Bytes fails InvalidCbor {
+fn encode_value(value: Value, max_bytes: Int, depth: Int) -> Bytes fails Malformed {
+  write(Output(max_bytes, []), [Item(value, depth)])
+}
+
+fn write(out: Output, work: List[Work]) -> Bytes fails Malformed {
   work match {
     []                                -> Bytes.concat(List.reverse(out.parts))
     [Items([], _), ..rest]            -> write(out, rest)
@@ -343,7 +239,7 @@ fn write(out: Output, work: List[Work]) -> Bytes fails InvalidCbor {
     [Pairs([(key, x), ..xs], depth, seen), ..rest] -> {
       require(depth > 0 && !Set.contains(seen, key))
       next = Pairs(xs, depth, Set.insert(seen, key))
-      write(write_text(out, key), [Item(x, depth), next, ..rest])
+      write(Writer.write_text(out, key), [Item(x, depth), next, ..rest])
     }
     [Item(value, depth), ..rest] -> {
       require(depth > 0)
@@ -360,66 +256,33 @@ fn write(out: Output, work: List[Work]) -> Bytes fails InvalidCbor {
           next = header(out, 5, Int64.from_int(List.length(entries)))
           write(next, [Entries(entries, depth - 1, Set.empty()), ..rest])
         }
-        Undefined  -> write(emit(out, 247, 0, 0), rest)
-        Simple(code) -> {
-          require((code >= 0 && code < 20) || (code >= 32 && code <= 255))
-          write(header(out, 7, Int64.from_int(code)), rest)
-        }
-        NaNBits(bits) -> {
-          info = Bytes.size(bits) match {
-            2 -> 25
-            4 -> 26
-            8 -> 27
-            _ -> fail InvalidCbor
-          }
-          (decoded, _) = simple(bits, 0, info)
-          require(decoded == value)
-          write(append(emit(out, 224 + info, 0, 0), bits), rest)
-        }
-        Half(x)    -> write(emit(out, 249, Ieee754.encode16(x), 2), rest)
-        BigInteger(negative, data) -> {
-          n = integer(negative, data, 0)
-          n match {
-            BigInteger(_, bytes) -> {
-              base = if negative { 1 } else { 0 }
-              if Bytes.size(bytes) == 8 {
-                write(append(emit(out, base * 32 + 27, 0, 0), bytes), rest)
-              } else {
-                write(
-                  header(out, 6, Int64.from_int(base + 2)),
-                  [Item(Binary(bytes), depth - 1), ..rest],
-                )
-              }
-            }
-            _ -> write(out, [Item(n, depth), ..rest])
-          }
-        }
         Tagged(tag, item) -> {
           tagged(tag, item) match {
             Tagged(_, _) -> write(header(out, 6, tag), [Item(item, depth - 1), ..rest])
             n            -> write(out, [Item(n, depth), ..rest])
           }
         }
-        NullValue  -> write(emit(out, 246, 0, 0), rest)
-        Boolean(b) -> write(emit(out, if b { 245 } else { 244 }, 0, 0), rest)
+        Undefined     -> write(emit(out, 247, 0, 0), rest)
+        Simple(code) -> {
+          require(Wire.simple_code(code))
+          write(header(out, 7, Int64.from_int(code)), rest)
+        }
+        NaNBits(bits) -> write(Writer.nan(out, bits), rest)
+        Half(x)       -> write(emit(out, 249, Ieee754.encode16(x), 2), rest)
+        BigInteger(negative, data) -> {
+          write(Writer.big_integer(out, negative, data, depth), rest)
+        }
+        NullValue     -> write(emit(out, 246, 0, 0), rest)
+        Boolean(b)    -> write(emit(out, if b { 245 } else { 244 }, 0, 0), rest)
         Integer(n) -> {
           next = if n < 0 { header(out, 1, Int64.bit_not(n)) } else { header(out, 0, n) }
           write(next, rest)
         }
-        Single(x)  -> write(emit(out, 250, Ieee754.encode32(x), 4), rest)
-        Double(x)  -> write(emit(out, 251, Ieee754.encode64(x), 8), rest)
-        Binary(data) -> {
-          next = header(out, 2, Int64.from_int(Bytes.size(data)))
-          write(append(next, data), rest)
-        }
-        Text(s)    -> write(write_text(out, s), rest)
+        Single(x)     -> write(emit(out, 250, Ieee754.encode32(x), 4), rest)
+        Double(x)     -> write(emit(out, 251, Ieee754.encode64(x), 8), rest)
+        Binary(data)  -> write(Writer.binary(out, data), rest)
+        Text(s)       -> write(Writer.write_text(out, s), rest)
       }
     }
   }
-}
-
-## Write definite lengths, preserving field order and the selected float width.
-pub fn encode(value: Value, max_bytes: Int, max_depth: Int) -> Bytes fails InvalidCbor {
-  require(max_bytes > 0 && max_depth > 0)
-  write(Output(max_bytes, []), [Item(value, max_depth)])
 }

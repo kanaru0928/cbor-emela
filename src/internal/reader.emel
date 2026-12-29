@@ -1,0 +1,65 @@
+import Internal.Wire.{Malformed, require, byte, read_bits}
+import Std.Bytes.{Bytes}
+
+pub fn argument(body: Bytes, pos: Int, info: Int) -> (Int64, Int) fails Malformed {
+  if info < 24 {
+    (Int64.from_int(info), pos)
+  } else {
+    require(info <= 27)
+    (n, end) = read_bits(body, pos, Int.shift_left(1, info - 24), 0)
+    require(n >= 0)
+    (n, end)
+  }
+}
+
+fn chunk(body: Bytes, pos: Int, info: Int) -> (Bytes, Int) fails Malformed {
+  (length, start) = argument(body, pos, info)
+  require(length <= Int64.from_int(Bytes.size(body) - start))
+  end = start + Int64.to_int(length)
+  (Bytes.slice(body, start, end), end)
+}
+
+fn chunks(body: Bytes, pos: Int, major: Int, parts: List[Bytes]) -> (Bytes, Int) fails Malformed {
+  head = byte(body, pos)
+  if head == 255 {
+    (Bytes.concat(List.reverse(parts)), pos + 1)
+  } else {
+    require(head / 32 == major)
+    (data, end) = chunk(body, pos + 1, head % 32)
+    # A code point may not span two text chunks.
+    if major == 3 { require(Bytes.decode_utf8(data) != None) }
+    chunks(body, end, major, [data, ..parts])
+  }
+}
+
+pub fn string_bytes(body: Bytes, pos: Int, major: Int, info: Int) -> (Bytes, Int) fails Malformed {
+  if info == 31 {
+    chunks(body, pos, major, [])
+  } else {
+    chunk(body, pos, info)
+  }
+}
+
+pub fn read_text(body: Bytes, pos: Int, info: Int) -> (String, Int) fails Malformed {
+  (data, end) = string_bytes(body, pos, 3, info)
+  (Bytes.decode_utf8(data) |> Option.or_fail(Malformed), end)
+}
+
+pub fn count(body: Bytes, start: Int, major: Int, info: Int) -> (Option[Int], Int) fails Malformed {
+  if info == 31 {
+    (None, start)
+  } else {
+    (length, offset) = argument(body, start, info)
+    min_size = if major == 4 { 1 } else { 2 }
+    require(length <= Int64.from_int((Bytes.size(body) - offset) / min_size))
+    (Some(Int64.to_int(length)), offset)
+  }
+}
+
+pub fn done(body: Bytes, pos: Int, count: Option[Int]) -> Bool {
+  count == Some(0) || (count == None && Bytes.get(body, pos) == Some(255))
+}
+
+pub fn after_end(pos: Int, count: Option[Int]) -> Int {
+  if count == None { pos + 1 } else { pos }
+}
