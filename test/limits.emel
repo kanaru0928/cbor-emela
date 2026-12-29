@@ -1,0 +1,46 @@
+import Lib.{InvalidCbor, Value, Tagged, ArrayValue, ObjectValue, Text, Binary, Double}
+import Std.Bytes
+
+fn cannot_encode(value: Value, size: Int, depth: Int) {
+  result = Some(Lib.encode(value, size, depth)) escape { InvalidCbor -> None }
+  assert result == None
+}
+
+@test
+fn limits() {
+  value = Tagged(1, ArrayValue([ObjectValue([("x", Text("水"))])]))
+  body = Bytes.hex("c181a1617863e6b0b4")
+  assert Lib.parse(body, 9, 4) == value
+  assert Lib.encode(value, 9, 4) == body
+  List.each([(8, 4), (9, 3), (0, 4), (-1, 4), (9, 0), (9, -1)], |(size, depth)| {
+    result = Some(Lib.parse(body, size, depth)) escape { InvalidCbor -> None }
+    assert result == None
+    cannot_encode(value, size, depth)
+  })
+  assert Lib.parse(Bytes.hex("9fff"), 2, 1) == ArrayValue([])
+  assert Lib.parse(Bytes.hex("7f6161ff"), 4, 1) == Text("a")
+  cannot_encode(Binary(Bytes.hex("00ff")), 2, 1)
+  cannot_encode(Double(0.0), 8, 1)
+}
+
+@test
+fn deep_tags() {
+  tags = List.map(List.range(0, 10000), |_| Bytes.hex("c1"))
+  body = Bytes.append(Bytes.concat(tags), Bytes.hex("00"))
+  value = Lib.parse(body, 10001, 10001)
+  assert Lib.encode(value, 10001, 10001) == body
+  cannot_encode(value, 10001, 10000)
+  rejected = {
+    Lib.parse(body, 10001, 10000)
+    False
+  } escape { InvalidCbor -> True }
+  assert rejected
+}
+
+@test
+fn wide_array() {
+  items = List.map(List.range(0, 65536), |_| Bytes.hex("00"))
+  body = Bytes.append(Bytes.hex("9a00010000"), Bytes.concat(items))
+  value = Lib.parse(body, 65541, 2)
+  assert Lib.encode(value, 65541, 2) == body
+}
