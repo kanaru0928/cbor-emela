@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - uses: emela-lang/setup-emela@v1
+        with:
+          version: 0.29.2
+      - run: emela check
+      - run: emela test
+      - name: Measure CBOR Appendix A coverage
+        shell: bash
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/cbor/test-vectors/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json -o appendix_a.json
+          echo '80e78dc2f53cfdc9836094791d09e84c6818edf380f7cdd4be26a5c2dc4e9f3a  appendix_a.json' | sha256sum --check
+          emela run src/internal/vector_coverage.emel < appendix_a.json | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Measure CBOR Working Group coverage
+        shell: bash
+        run: |
+          npm ci --prefix scripts/wg --ignore-scripts
+          curl -fsSL https://codeload.github.com/cbor-wg/cbor-test-vectors/tar.gz/7e84843b646676a715d4da21c719f263e4c43440 -o wg.tar.gz
+          echo 'e644b4343f2ddc2dd269862a0e69eda64d9fedfdc1633246bcd339093afbaa10  wg.tar.gz' | sha256sum --check
+          mkdir wg
+          tar -xzf wg.tar.gz --strip-components=1 -C wg
+          node scripts/wg/fixtures.mjs wg/tests | emela run src/internal/wg_coverage.emel | tee -a "$GITHUB_STEP_SUMMARY"
