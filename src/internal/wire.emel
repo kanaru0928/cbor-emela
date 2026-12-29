@@ -1,0 +1,58 @@
+import Internal.Ieee754
+import Std.Bytes.{Bytes}
+
+pub error Malformed
+
+pub fn require(ok: Bool) -> () fails Malformed {
+  if !ok { fail Malformed }
+}
+
+pub fn byte(body: Bytes, pos: Int) -> Int fails Malformed {
+  Bytes.get(body, pos) |> Option.or_fail(Malformed)
+}
+
+pub fn read_bits(body: Bytes, pos: Int, count: Int, acc: Int64) -> (Int64, Int) fails Malformed {
+  if count == 0 {
+    (acc, pos)
+  } else {
+    next = Int64.bit_or(Int64.shift_left(acc, 8), Int64.from_int(byte(body, pos)))
+    read_bits(body, pos + 1, count - 1, next)
+  }
+}
+
+pub enum Magnitude {
+  Small(Int64)
+  Large(Bytes)
+}
+
+# Negative integers use the same unsigned argument n to represent -1 - n.
+pub fn magnitude(data: Bytes) -> Magnitude fails Malformed {
+  trim(data, 0)
+}
+
+fn trim(data: Bytes, start: Int) -> Magnitude fails Malformed {
+  size = Bytes.size(data) - start
+  if size > 0 && byte(data, start) == 0 {
+    trim(data, start + 1)
+  } else if size > 8 || (size == 8 && byte(data, start) >= 128) {
+    Large(if start == 0 { data } else { Bytes.slice(data, start, Bytes.size(data)) })
+  } else {
+    (n, _) = read_bits(data, start, size, 0)
+    Small(n)
+  }
+}
+
+pub fn float_at(body: Bytes, pos: Int, info: Int) -> (Float, Int) fails Malformed {
+  require(info >= 25 && info <= 27)
+  (bits, end) = read_bits(body, pos, Int.shift_left(1, info - 24), 0)
+  x = info match {
+    25 -> Ieee754.decode16(bits)
+    26 -> Ieee754.decode32(bits)
+    _  -> Ieee754.decode64(bits)
+  }
+  (x, end)
+}
+
+pub fn simple_code(code: Int) -> Bool {
+  (code >= 0 && code < 20) || (code >= 32 && code <= 255)
+}

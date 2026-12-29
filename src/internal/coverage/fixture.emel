@@ -1,0 +1,99 @@
+import Lib.{
+  Value,
+  Integer,
+  Half,
+  NaNBits,
+  BigInteger,
+  MapValue,
+  Simple,
+  Undefined,
+  Single,
+  Double,
+  NullValue,
+  Boolean,
+  Text,
+  Binary,
+  ArrayValue,
+  ObjectValue,
+  Tagged,
+}
+import Std.Bytes
+import Std.Dynamic.{Dynamic, Items, Null, Bool, DecodeError}
+import Std.Dynamic.Number.{OutOfRange}
+
+fn entry(pair: Dynamic) -> (Value, Value) {
+  pair match {
+    Items([key, item]) -> (expected(key), expected(item))
+    _                  -> panic("invalid map entry")
+  }
+}
+
+fn field(pair: Dynamic) -> (String, Value) {
+  entry(pair) match {
+    (Text(key), item) -> (key, item)
+    _                 -> panic("invalid object key")
+  }
+}
+
+pub fn expected(item: Dynamic) -> Value {
+  item match {
+    Null    -> NullValue
+    Bool(b) -> Boolean(b)
+    Items([kind, ..parts]) -> {
+      (Dynamic.string(kind), parts) match {
+        ("integer", [n])  -> Integer(Number.to_int64(Number.parse(Dynamic.string(n))))
+        ("big", [Bool(negative), data]) -> BigInteger(negative, Bytes.hex(Dynamic.string(data)))
+        ("nan", [bits])   -> NaNBits(Bytes.hex(Dynamic.string(bits)))
+        ("half", [n])     -> Half(Float.parse(Dynamic.string(n)))
+        ("single", [n])   -> Single(Float.parse(Dynamic.string(n)))
+        ("double", [n])   -> Double(Float.parse(Dynamic.string(n)))
+        ("bytes", [hex])  -> Binary(Bytes.hex(Dynamic.string(hex)))
+        ("array", xs)     -> ArrayValue(List.map(xs, expected))
+        ("map", pairs)    -> MapValue(List.map(pairs, entry))
+        ("object", pairs) -> ObjectValue(List.map(pairs, field))
+        ("tag", [n, inner]) -> Tagged(
+          Number.to_int64(Number.parse(Dynamic.string(n))),
+          expected(inner),
+        )
+        ("simple", [n])   -> Simple(Dynamic.int(n))
+        ("undefined", []) -> Undefined
+        _                 -> panic("invalid WG fixture")
+      }
+    }
+    _       -> Text(Dynamic.string(item))
+  } escape {
+    OutOfRange(..)  -> panic("out of range fixture")
+    DecodeError(..) -> panic("invalid WG value")
+    ParseError(..)  -> panic("invalid WG number")
+  }
+}
+
+fn as_float(value: Value) -> Option[Float] {
+  value match {
+    NaNBits(_) -> Some(0.0 / 0.0)
+    Half(x)    -> Some(x)
+    Single(x)  -> Some(x)
+    Double(x)  -> Some(x)
+    _          -> None
+  }
+}
+
+pub fn matches(actual: Value, wanted: Value) -> Bool {
+  (as_float(actual), as_float(wanted)) match {
+    (Some(a), Some(b)) -> if a == 0.0 && b == 0.0 {
+      1.0 / a == 1.0 / b
+    } else {
+      Float.compare(a, b) == Equal
+    }
+    _ -> (actual, wanted) match {
+      (MapValue(xs), MapValue(ys)) -> List.length(xs) == List.length(ys)
+        && List.all(List.zip(xs, ys), |((k, v), (key, value))| matches(k, key) && matches(v, value))
+      (ObjectValue(xs), ObjectValue(ys)) -> List.length(xs) == List.length(ys)
+        && List.all(List.zip(xs, ys), |((k, v), (key, value))| k == key && matches(v, value))
+      (ArrayValue(xs), ArrayValue(ys)) -> List.length(xs) == List.length(ys)
+        && List.all(List.zip(xs, ys), |(x, y)| matches(x, y))
+      (Tagged(t, x), Tagged(u, y)) -> t == u && matches(x, y)
+      _ -> actual == wanted
+    }
+  }
+}

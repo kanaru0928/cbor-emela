@@ -1,0 +1,74 @@
+import Lib.{
+  ArrayValue,
+  Binary,
+  Boolean,
+  Double,
+  Half,
+  Integer,
+  MapValue,
+  NullValue,
+  ObjectValue,
+  Simple,
+  Single,
+  Tagged,
+  Text,
+  Undefined,
+}
+import Std.Bytes
+import Support.{check, normalize}
+
+@test
+fn values() {
+  check("83f4f5f6", ArrayValue([Boolean(False), Boolean(True), NullValue]))
+  check("f7", Undefined)
+  check("e0", Simple(0))
+  check("f3", Simple(19))
+  check("f820", Simple(32))
+  check("f8ff", Simple(255))
+  check("40", Binary(Bytes.empty()))
+  check("4401020304", Binary(Bytes.hex("01020304")))
+  check("60", Text(""))
+  check("62c3bc", Text("ü"))
+  check("63e6b0b4", Text("水"))
+  check("64f0908591", Text("𐅑"))
+  check("c101", Tagged(1, Integer(1)))
+  check("d74401020304", Tagged(23, Binary(Bytes.hex("01020304"))))
+  check("d818456449455446", Tagged(24, Binary(Bytes.hex("6449455446"))))
+  check("a161784200ff", ObjectValue([("x", Binary(Bytes.hex("00ff")))]))
+  check(
+    "a26161016162820203",
+    ObjectValue([("a", Integer(1)), ("b", ArrayValue([Integer(2), Integer(3)]))]),
+  )
+}
+
+@test
+fn indefinite_lengths() {
+  normalize("5f42010243030405ff", "450102030405")
+  normalize("7f657374726561646d696e67ff", "6973747265616d696e67")
+  normalize("9f018202039f0405ffff", "8301820203820405")
+  normalize("bf61610161629f0203ffff", "a26161016162820203")
+  normalize("bf617801ff", "a1617801")
+  normalize("bf7f6178ff5f410041ffffff", "a161784200ff")
+  normalize("9f5fff7fff9fffbfffff", "84406080a0")
+  normalize("9801780161", "816161")
+}
+
+@test
+fn map_keys() {
+  check("a201020304", MapValue([(Integer(1), Integer(2)), (Integer(3), Integer(4))]))
+  check(
+    "a26161018100f6",
+    MapValue([(Text("a"), Integer(1)), (ArrayValue([Integer(0)]), NullValue)]),
+  )
+  normalize("bf41ff00ff", "a141ff00")
+  normalize("bfa10001f7ff", "a1a10001f7")
+}
+
+@test
+fn date_tags() {
+  check("c074323032362d31322d32395431323a30303a30305a", Tagged(0, Text("2026-12-29T12:00:00Z")))
+  check("c120", Tagged(1, Integer(-1)))
+  check("c1f93e00", Tagged(1, Half(1.5)))
+  check("c1fa3fc00000", Tagged(1, Single(1.5)))
+  check("c1fb3ff8000000000000", Tagged(1, Double(1.5)))
+}

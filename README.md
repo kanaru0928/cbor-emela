@@ -33,6 +33,11 @@ pub error InvalidCbor
 
 pub enum Value {
   NullValue
+  Undefined
+  Simple(code: Int)
+  BigInteger(negative: Bool, magnitude: Bytes)
+  NaNBits(bits: Bytes)
+  Half(value: Float)
   Boolean(value: Bool)
   Integer(value: Int64)
   Single(value: Float)
@@ -41,6 +46,7 @@ pub enum Value {
   Text(value: String)
   ArrayValue(items: List[Value])
   ObjectValue(fields: List[(String, Value)])
+  MapValue(entries: List[(Value, Value)])
   Tagged(tag: Int64, item: Value)
 } derive Eq
 
@@ -51,23 +57,48 @@ pub fn encode(value: Value, max_bytes: Int, max_depth: Int) -> Bytes fails Inval
 Both limits are required, positive and inclusive.
 `max_bytes` counts encoded bytes, including headers.
 The root has depth 1.
-Array elements, map values and tagged items each add one level.
+Array elements, map keys, map values and tagged items each add one level.
 String chunks do not add depth.
 Callers must separately bound the input while receiving it.
 
-- Integers cover the signed 64-bit range.
-  Tags accept nonnegative `Int64` numbers and leave their interpretation to the caller.
-- Maps preserve field order and require unique UTF-8 text keys.
+- `Integer` covers the signed 64-bit range.
+  Larger values use `BigInteger(negative, magnitude)` with unsigned big-endian bytes representing `n`.
+  The value is `n` for positive integers and `-1 - n` for negative integers.
+  Tags 2 and 3 with byte strings are interpreted as integers.
+  Leading zeros are removed and the encoder uses major types 0 and 1 whenever possible.
+  A bignum that needs a tag and a byte string occupies two depth levels.
+  Tag numbers must fit a nonnegative `Int64`.
+- Both `parse` and `encode` require text for tag 0 and an integer or floating-point value for tag 1.
+  The type check does not validate date syntax or timestamp ranges.
+- Maps preserve entry order.
+  Empty maps and maps with only text keys decode to `ObjectValue`.
+  Other maps decode to `MapValue`, which accepts any key type.
+  Duplicate keys are rejected by comparing their re-encoded bytes, including float widths and map order.
   Byte strings stay binary.
   Each chunk of an indefinite text string must independently contain valid UTF-8.
 - The decoder accepts definite and indefinite strings, arrays and maps.
   The encoder uses definite lengths and the shortest integer, tag and length headers.
-  Undefined decodes to `NullValue`, which encodes as null.
-- Half precision expands to `Single`.
-  `Single` writes binary32 with ties rounded to even, and `Double` writes binary64.
+  `Undefined` and `NullValue` are distinct.
+  `Simple` accepts codes 0–19 and 32–255.
+- `Half`, `Single` and `Double` preserve binary16, binary32 and binary64 widths respectively.
+  Conversion to narrower widths rounds ties to even.
   Signed zero and infinities survive conversion.
-  NaNs encode as quiet NaNs without preserving their sign or payload.
+  Decoded NaNs use `NaNBits` with 2, 4 or 8 big-endian IEEE 754 bytes, excluding the CBOR header.
+  This preserves the sign, signaling bit and payload.
+  Encoding rejects other lengths and non-NaN bit patterns.
+  Passing a numeric NaN to `Half`, `Single` or `Double` produces a quiet NaN in that width.
 - Malformed input, trailing data, unsupported values, duplicate keys and limit violations raise `InvalidCbor`.
+
+## Project layout
+
+- `src/lib.emel` defines the public API and traverses nested values using explicit stacks.
+- `src/internal/reader.emel` reads CBOR arguments, strings and container lengths.
+- `src/internal/writer.emel` emits CBOR headers and payloads within the output budget.
+- `src/internal/wire.emel` shares byte and numeric operations between the reader and writer.
+  `src/internal/ieee754.emel` handles floating-point conversion.
+- `test/` contains the unit tests and their shared assertions.
+- `src/internal/coverage/` runs the external vector suites.
+  `scripts/wg/` converts the Working Group fixtures to JSON.
 
 ## Verification
 
@@ -80,11 +111,11 @@ GitHub Actions verifies the checksum of [cbor/test-vectors Appendix A](https://g
 To run the same 82 vectors locally, pipe the JSON into the Emela program from the repository root.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/cbor/test-vectors/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json | emela run src/internal/vector_coverage.emel
+curl -fsSL https://raw.githubusercontent.com/cbor/test-vectors/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json | emela run src/internal/coverage/appendix_a.emel
 ```
 
-A vector counts as supported if decoding and re-encoding reproduce the input bytes, allowing definite lengths and expansion of half precision to binary32.
-For example, undefined (`f7`) counts as unsupported because it becomes null (`f6`).
+A vector counts as supported if decoding and re-encoding reproduce the input bytes, allowing conversion to definite lengths.
+The old `f818` vector is rejected because [RFC 8949 section 3.3](https://www.rfc-editor.org/rfc/rfc8949#section-3.3) requires a code of at least 32 after `f8`.
 The percentage is informational.
 An incomplete measurement or a failure in the regular test suite fails CI.
 
@@ -102,7 +133,6 @@ The summary reports three independent pass rates, and the expandable lists ident
 These rates measure agreement with the selected vectors.
 RFC 8949 requirements do not map one-to-one to these cases.
 Unsupported values count as failures.
-For example, the library preserves tags instead of interpreting tagged integers or validating date contents.
 As with the older suite, only measurement errors fail the coverage step.
 
 The fixture converter uses Node.js 24 and `cbor2` to read the suite's CBOR files.
@@ -113,5 +143,5 @@ Run the following commands from the repository root.
 npm ci --prefix scripts/wg --ignore-scripts
 mkdir -p target/wg
 curl -fsSL https://codeload.github.com/cbor-wg/cbor-test-vectors/tar.gz/7e84843b646676a715d4da21c719f263e4c43440 | tar -xz --strip-components=1 -C target/wg
-node scripts/wg/fixtures.mjs target/wg/tests | emela run src/internal/wg_coverage.emel
+node scripts/wg/fixtures.mjs target/wg/tests | emela run src/internal/coverage/working_group.emel
 ```

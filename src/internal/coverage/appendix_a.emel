@@ -19,18 +19,6 @@ fn vector(item: Dynamic) {
 # Independent expected encodings for Appendix A values normalized by the encoder.
 fn expected(hex: String) -> String {
   hex match {
-    # Half precision expands to binary32.
-    "f90000"                     -> "fa00000000"
-    "f98000"                     -> "fa80000000"
-    "f93c00"                     -> "fa3f800000"
-    "f93e00"                     -> "fa3fc00000"
-    "f97bff"                     -> "fa477fe000"
-    "f90001"                     -> "fa33800000"
-    "f90400"                     -> "fa38800000"
-    "f9c400"                     -> "fac0800000"
-    "f97c00"                     -> "fa7f800000"
-    "f97e00"                     -> "fa7fc00000"
-    "f9fc00"                     -> "faff800000"
     # Indefinite strings and containers become definite.
     "5f42010243030405ff"         -> "450102030405"
     "7f657374726561646d696e67ff" -> "6973747265616d696e67"
@@ -68,9 +56,7 @@ fn main() {
     console.print_line(
       "**#{passed}/#{total} (#{tenths / 10}.#{tenths % 10}%)** supported · #{count} unsupported\n",
     )
-    console.print_line(
-      "Decode and re-encode, allowing definite lengths and half-to-single conversion.\n",
-    )
+    console.print_line("Decode and re-encode, allowing definite lengths.\n")
     if count > 0 {
       console.print_line("| Unsupported input (hex) | Value |\n|---|---|")
       List.each(failed, |v| {

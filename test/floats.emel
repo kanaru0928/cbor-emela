@@ -1,0 +1,56 @@
+import Lib.{Half, Single, Double, NaNBits}
+import Std.Bytes
+import Support.{check, normalize}
+
+@test
+fn floats() {
+  check("f93c00", Half(1.0))
+  List.each(
+    ["f98000", "f90001", "f90400", "f97bff", "f97c00", "f9fc00", "f97e00"],
+    |hex| normalize(hex, hex),
+  )
+  assert Bytes.to_hex(Lib.encode(Half(1.00048828125), 3, 1)) == "f93c00"
+  assert Bytes.to_hex(Lib.encode(Half(1.00146484375), 3, 1)) == "f93c02"
+  check("fa47c35000", Single(100000.0))
+  check("fb3ff199999999999a", Double(1.1))
+  check("fbc010666666666666", Double(-4.1))
+  check("fb7e37e43c8800759c", Double(1.0e300))
+  List.each(
+    [
+      "fa00000001",
+      "fa007fffff",
+      "fa00800000",
+      "fa7f7fffff",
+      "fa80000000",
+      "fa7f800000",
+      "faff800000",
+      "fa7fc00000",
+      "fb0000000000000001",
+      "fb000fffffffffffff",
+      "fb0010000000000000",
+      "fb7fefffffffffffff",
+      "fb8000000000000000",
+      "fb7ff0000000000000",
+      "fbfff0000000000000",
+      "fb7ff8000000000000",
+    ],
+    |hex| normalize(hex, hex),
+  )
+}
+
+@test
+fn binary32_rounding() {
+  assert Bytes.to_hex(Lib.encode(Single(1.000000059604644775390625), 5, 1)) == "fa3f800000"
+  assert Bytes.to_hex(Lib.encode(Single(1.000000178813934326171875), 5, 1)) == "fa3f800002"
+  assert Bytes.to_hex(Lib.encode(Single(1.0e300), 5, 1)) == "fa7f800000"
+  assert Bytes.to_hex(Lib.encode(Single(-1.0e-300), 5, 1)) == "fa80000000"
+}
+
+@test
+fn nan_bits() {
+  check("f97d1f", NaNBits(Bytes.hex("7d1f")))
+  check("f9fe01", NaNBits(Bytes.hex("fe01")))
+  check("faffbd3eb2", NaNBits(Bytes.hex("ffbd3eb2")))
+  check("fb7ff47eaa6bb744df", NaNBits(Bytes.hex("7ff47eaa6bb744df")))
+  assert Lib.encode(Half(0.0 / 0.0), 3, 1) == Bytes.hex("f97e00")
+}
