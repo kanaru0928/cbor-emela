@@ -73,3 +73,14 @@ Callers must separately bound the input while receiving it.
 
 Run `emela check` and `emela test`.
 Tests include [RFC 8949 Appendix A](https://www.rfc-editor.org/rfc/rfc8949#appendix-A) examples, invalid encodings, limit boundaries and deeply nested values.
+
+### CBOR test vector coverage
+
+Run `python3 scripts/vector_coverage.py` from the repository root.
+The script downloads a pinned copy of [cbor/test-vectors Appendix A](https://github.com/cbor/test-vectors/blob/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json) (RFC 7049), verifies its checksum and runs one Emela test per input in a temporary project.
+GitHub Actions publishes the percentage and all unsupported inputs in the job summary.
+
+A vector counts as supported if decoding and re-encoding reproduce the input bytes, allowing definite lengths and expansion of half precision to binary32.
+For example, undefined (`f7`) counts as unsupported because it becomes null (`f6`).
+The percentage is informational.
+An incomplete measurement or a failure in the regular test suite fails CI.
