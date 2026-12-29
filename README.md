@@ -89,6 +89,17 @@ Callers must separately bound the input while receiving it.
   Passing a numeric NaN to `Half`, `Single` or `Double` produces a quiet NaN in that width.
 - Malformed input, trailing data, unsupported values, duplicate keys and limit violations raise `InvalidCbor`.
 
+## Project layout
+
+- `src/lib.emel` defines the public API and traverses nested values using explicit stacks.
+- `src/internal/reader.emel` reads CBOR arguments, strings and container lengths.
+- `src/internal/writer.emel` emits CBOR headers and payloads within the output budget.
+- `src/internal/wire.emel` shares byte and numeric operations between the reader and writer.
+  `src/internal/ieee754.emel` handles floating-point conversion.
+- `test/` contains the unit tests and their shared assertions.
+- `src/internal/coverage/` runs the external vector suites.
+  `scripts/wg/` converts the Working Group fixtures to JSON.
+
 ## Verification
 
 Run `emela check` and `emela test`.
@@ -100,7 +111,7 @@ GitHub Actions verifies the checksum of [cbor/test-vectors Appendix A](https://g
 To run the same 82 vectors locally, pipe the JSON into the Emela program from the repository root.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/cbor/test-vectors/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json | emela run src/internal/vector_coverage.emel
+curl -fsSL https://raw.githubusercontent.com/cbor/test-vectors/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json | emela run src/internal/coverage/appendix_a.emel
 ```
 
 A vector counts as supported if decoding and re-encoding reproduce the input bytes, allowing conversion to definite lengths.
@@ -132,5 +143,5 @@ Run the following commands from the repository root.
 npm ci --prefix scripts/wg --ignore-scripts
 mkdir -p target/wg
 curl -fsSL https://codeload.github.com/cbor-wg/cbor-test-vectors/tar.gz/7e84843b646676a715d4da21c719f263e4c43440 | tar -xz --strip-components=1 -C target/wg
-node scripts/wg/fixtures.mjs target/wg/tests | emela run src/internal/wg_coverage.emel
+node scripts/wg/fixtures.mjs target/wg/tests | emela run src/internal/coverage/working_group.emel
 ```

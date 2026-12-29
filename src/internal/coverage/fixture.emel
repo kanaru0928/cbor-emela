@@ -16,14 +16,10 @@ import Lib.{
   ArrayValue,
   ObjectValue,
   Tagged,
-  InvalidCbor,
 }
 import Std.Bytes
-import Std.Console.{Console}
 import Std.Dynamic.{Dynamic, Items, Null, Bool, DecodeError}
 import Std.Dynamic.Number.{OutOfRange}
-import Std.Json
-import Std.Process.{Process, Stdin}
 
 fn entry(pair: Dynamic) -> (Value, Value) {
   pair match {
@@ -39,7 +35,7 @@ fn field(pair: Dynamic) -> (String, Value) {
   }
 }
 
-fn expected(item: Dynamic) -> Value {
+pub fn expected(item: Dynamic) -> Value {
   item match {
     Null    -> NullValue
     Bool(b) -> Boolean(b)
@@ -82,7 +78,7 @@ fn as_float(value: Value) -> Option[Float] {
   }
 }
 
-fn matches(actual: Value, wanted: Value) -> Bool {
+pub fn matches(actual: Value, wanted: Value) -> Bool {
   (as_float(actual), as_float(wanted)) match {
     (Some(a), Some(b)) -> if a == 0.0 && b == 0.0 {
       1.0 / a == 1.0 / b
@@ -99,60 +95,5 @@ fn matches(actual: Value, wanted: Value) -> Bool {
       (Tagged(t, x), Tagged(u, y)) -> t == u && matches(x, y)
       _ -> actual == wanted
     }
-  }
-}
-
-type Check(label: String, name: String, passed: Bool)
-
-fn check(item: Dynamic) {
-  name = Dynamic.field(item, "name", Dynamic.string)
-  input = Bytes.hex(Dynamic.field(item, "hex", Dynamic.string))
-  actual = Some(Lib.parse(input, 65536, 2048)) escape { InvalidCbor -> None }
-  if Dynamic.field(item, "fail", Dynamic.bool) {
-    [Check("Reject", name, Option.is_none(actual))]
-  } else {
-    wanted = expected(Dynamic.field(item, "decoded", |x| x))
-    decoded = actual match {
-      Some(a) -> matches(a, wanted)
-      None    -> False
-    }
-    result = Check("Decode", name, decoded)
-    if Dynamic.field(item, "roundtrip", Dynamic.bool) {
-      encoded = (Lib.encode(wanted, 65536, 2048) == input) escape { InvalidCbor -> False }
-      [result, Check("Encode", name, encoded)]
-    } else {
-      [result]
-    }
-  }
-}
-
-fn main() {
-  with Process {
-    stdin <- Stdin
-    console <- Console
-    vectors = Dynamic.items(Json.parse(stdin.read_text()), 1381)
-    checks = List.flat_map(vectors, check)
-    console.print_line("## CBOR Working Group test vectors (RFC 8949)\n")
-    console.print_line("| Check | Passed | Failed | Pass rate |\n|---|---:|---:|---:|")
-    groups = [("Decode", 1334), ("Encode", 693), ("Reject", 47)]
-    List.each(groups, |(label, total)| {
-      group = List.filter(checks, |c| c.label == label)
-      assert List.length(group) == total
-      failed = List.filter(group, |c| !c.passed)
-      count = List.length(failed)
-      passed = total - count
-      tenths = (passed * 1000 + total / 2) / total
-      console.print_line(
-        "| #{label} | #{passed}/#{total} | #{count} | #{tenths / 10}.#{tenths % 10}% |",
-      )
-    })
-    List.each(groups, |(label, _)| {
-      failed = List.filter(checks, |c| c.label == label && !c.passed)
-      if List.length(failed) > 0 {
-        console.print_line("\n<details><summary>#{label} failures</summary>\n")
-        List.each(failed, |c| console.print_line("- `#{c.name}`"))
-        console.print_line("\n</details>")
-      }
-    })
   }
 }

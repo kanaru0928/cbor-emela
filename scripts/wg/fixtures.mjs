@@ -5,6 +5,19 @@ import { decode, getEncoded, Simple, Tag } from 'cbor2';
 
 const hex = bytes => Buffer.from(bytes).toString('hex');
 
+function numericValue(value, encoded) {
+  const head = encoded[0];
+  if (head < 0xf9) {
+    const n = BigInt(value);
+    if (BigInt.asIntN(64, n) === n) return ['integer', String(n)];
+    const magnitude = n < 0n ? ~n : n;
+    return ['big', n < 0n, magnitude.toString(16).padStart(16, '0')];
+  }
+  if (Number.isNaN(value)) return ['nan', hex(encoded.subarray(1))];
+  const width = head === 0xfb ? 'double' : head === 0xfa ? 'single' : 'half';
+  return [width, Object.is(value, -0) ? '-0' : String(value)];
+}
+
 // Preserve CBOR types that JSON would merge, round, or discard.
 function value(v) {
   if (v === undefined) return ['undefined'];
@@ -20,18 +33,7 @@ function value(v) {
   }
   if (Array.isArray(v)) return ['array', ...v.map(value)];
   if (v instanceof Number || typeof v?.valueOf() === 'bigint') {
-    const encoded = getEncoded(v);
-    if (Number.isNaN(v.valueOf())) return ['nan', hex(encoded.subarray(1))];
-    const head = encoded[0];
-    if (head < 0xf9) {
-      const n = BigInt(v.valueOf());
-      if (BigInt.asIntN(64, n) !== n) {
-        return ['big', n < 0n, (n < 0n ? ~n : n).toString(16).padStart(16, '0')];
-      }
-      return ['integer', String(n)];
-    }
-    const width = head === 0xfb ? 'double' : head === 0xfa ? 'single' : 'half';
-    return [width, Object.is(v.valueOf(), -0) ? '-0' : String(v)];
+    return numericValue(v.valueOf(), getEncoded(v));
   }
   assert(v === null || v instanceof String || typeof v === 'boolean');
   return v;
