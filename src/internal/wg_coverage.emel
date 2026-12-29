@@ -1,6 +1,12 @@
 import Lib.{
   Value,
   Integer,
+  Half,
+  NaNBits,
+  BigInteger,
+  MapValue,
+  Simple,
+  Undefined,
   Single,
   Double,
   NullValue,
@@ -19,59 +25,80 @@ import Std.Dynamic.Number.{OutOfRange}
 import Std.Json
 import Std.Process.{Process, Stdin}
 
-error Unsupported
-
-fn field(pair: Dynamic) -> (String, Value) fails Unsupported {
+fn entry(pair: Dynamic) -> (Value, Value) {
   pair match {
-    Items([key, item]) -> (
-      Dynamic.string(key) escape { DecodeError(..) -> fail Unsupported },
-      expected(item),
-    )
-    _ -> panic("invalid map entry")
+    Items([key, item]) -> (expected(key), expected(item))
+    _                  -> panic("invalid map entry")
   }
 }
 
-fn expected(item: Dynamic) -> Value fails Unsupported {
+fn field(pair: Dynamic) -> (String, Value) {
+  entry(pair) match {
+    (Text(key), item) -> (key, item)
+    _                 -> panic("invalid object key")
+  }
+}
+
+fn expected(item: Dynamic) -> Value {
   item match {
     Null    -> NullValue
     Bool(b) -> Boolean(b)
     Items([kind, ..parts]) -> {
       (Dynamic.string(kind), parts) match {
         ("integer", [n])  -> Integer(Number.to_int64(Number.parse(Dynamic.string(n))))
+        ("big", [Bool(negative), data]) -> BigInteger(negative, Bytes.hex(Dynamic.string(data)))
+        ("nan", [bits])   -> NaNBits(Bytes.hex(Dynamic.string(bits)))
+        ("half", [n])     -> Half(Float.parse(Dynamic.string(n)))
         ("single", [n])   -> Single(Float.parse(Dynamic.string(n)))
         ("double", [n])   -> Double(Float.parse(Dynamic.string(n)))
         ("bytes", [hex])  -> Binary(Bytes.hex(Dynamic.string(hex)))
         ("array", xs)     -> ArrayValue(List.map(xs, expected))
-        ("map", pairs)    -> ObjectValue(List.map(pairs, field))
+        ("map", pairs)    -> MapValue(List.map(pairs, entry))
+        ("object", pairs) -> ObjectValue(List.map(pairs, field))
         ("tag", [n, inner]) -> Tagged(
           Number.to_int64(Number.parse(Dynamic.string(n))),
           expected(inner),
         )
-        ("simple", [_])   -> fail Unsupported
-        ("undefined", []) -> fail Unsupported
+        ("simple", [n])   -> Simple(Dynamic.int(n))
+        ("undefined", []) -> Undefined
         _                 -> panic("invalid WG fixture")
       }
     }
     _       -> Text(Dynamic.string(item))
   } escape {
-    OutOfRange(..)  -> fail Unsupported
+    OutOfRange(..)  -> panic("out of range fixture")
     DecodeError(..) -> panic("invalid WG value")
     ParseError(..)  -> panic("invalid WG number")
   }
 }
 
-# Float width may change in non-preferred encodings. Signed zero still matters.
-fn same_float(a: Float, b: Float) -> Bool {
-  if a == 0.0 && b == 0.0 { 1.0 / a == 1.0 / b } else { Float.compare(a, b) == Equal }
+fn as_float(value: Value) -> Option[Float] {
+  value match {
+    NaNBits(_) -> Some(0.0 / 0.0)
+    Half(x)    -> Some(x)
+    Single(x)  -> Some(x)
+    Double(x)  -> Some(x)
+    _          -> None
+  }
 }
 
 fn matches(actual: Value, wanted: Value) -> Bool {
-  (actual, wanted) match {
-    (Single(a), Single(b)) -> same_float(a, b)
-    (Single(a), Double(b)) -> same_float(a, b)
-    (Double(a), Single(b)) -> same_float(a, b)
-    (Double(a), Double(b)) -> same_float(a, b)
-    _                      -> actual == wanted
+  (as_float(actual), as_float(wanted)) match {
+    (Some(a), Some(b)) -> if a == 0.0 && b == 0.0 {
+      1.0 / a == 1.0 / b
+    } else {
+      Float.compare(a, b) == Equal
+    }
+    _ -> (actual, wanted) match {
+      (MapValue(xs), MapValue(ys)) -> List.length(xs) == List.length(ys)
+        && List.all(List.zip(xs, ys), |((k, v), (key, value))| matches(k, key) && matches(v, value))
+      (ObjectValue(xs), ObjectValue(ys)) -> List.length(xs) == List.length(ys)
+        && List.all(List.zip(xs, ys), |((k, v), (key, value))| k == key && matches(v, value))
+      (ArrayValue(xs), ArrayValue(ys)) -> List.length(xs) == List.length(ys)
+        && List.all(List.zip(xs, ys), |(x, y)| matches(x, y))
+      (Tagged(t, x), Tagged(u, y)) -> t == u && matches(x, y)
+      _ -> actual == wanted
+    }
   }
 }
 
@@ -84,17 +111,14 @@ fn check(item: Dynamic) {
   if Dynamic.field(item, "fail", Dynamic.bool) {
     [Check("Reject", name, Option.is_none(actual))]
   } else {
-    wanted = Some(expected(Dynamic.field(item, "decoded", |x| x))) escape { Unsupported -> None }
-    decoded = (actual, wanted) match {
-      (Some(a), Some(b)) -> matches(a, b)
-      _                  -> False
+    wanted = expected(Dynamic.field(item, "decoded", |x| x))
+    decoded = actual match {
+      Some(a) -> matches(a, wanted)
+      None    -> False
     }
     result = Check("Decode", name, decoded)
     if Dynamic.field(item, "roundtrip", Dynamic.bool) {
-      encoded = wanted match {
-        Some(value) -> (Lib.encode(value, 65536, 2048) == input) escape { InvalidCbor -> False }
-        None        -> False
-      }
+      encoded = (Lib.encode(wanted, 65536, 2048) == input) escape { InvalidCbor -> False }
       [result, Check("Encode", name, encoded)]
     } else {
       [result]

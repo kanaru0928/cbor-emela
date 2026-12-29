@@ -8,15 +8,30 @@ const hex = bytes => Buffer.from(bytes).toString('hex');
 // Preserve CBOR types that JSON would merge, round, or discard.
 function value(v) {
   if (v === undefined) return ['undefined'];
-  if (v instanceof Simple) return ['simple', String(v)];
+  if (v instanceof Simple) return ['simple', v.value];
+  if (v instanceof Tag && (v.tag === 2 || v.tag === 3) && v.contents instanceof Uint8Array) {
+    return ['big', v.tag === 3, hex(v.contents)];
+  }
   if (v instanceof Tag) return ['tag', String(v.tag), value(v.contents)];
   if (v instanceof Uint8Array) return ['bytes', hex(v)];
-  if (v instanceof Map) return ['map', ...Array.from(v, ([k, x]) => [value(k), value(x)])];
+  if (v instanceof Map) {
+    const kind = [...v.keys()].every(k => k instanceof String) ? 'object' : 'map';
+    return [kind, ...Array.from(v, ([k, x]) => [value(k), value(x)])];
+  }
   if (Array.isArray(v)) return ['array', ...v.map(value)];
   if (v instanceof Number || typeof v?.valueOf() === 'bigint') {
-    const head = getEncoded(v)[0];
-    if (head < 0xf9) return ['integer', String(v)];
-    return [head === 0xfb ? 'double' : 'single', Object.is(v.valueOf(), -0) ? '-0' : String(v)];
+    const encoded = getEncoded(v);
+    if (Number.isNaN(v.valueOf())) return ['nan', hex(encoded.subarray(1))];
+    const head = encoded[0];
+    if (head < 0xf9) {
+      const n = BigInt(v.valueOf());
+      if (BigInt.asIntN(64, n) !== n) {
+        return ['big', n < 0n, (n < 0n ? ~n : n).toString(16).padStart(16, '0')];
+      }
+      return ['integer', String(n)];
+    }
+    const width = head === 0xfb ? 'double' : head === 0xfa ? 'single' : 'half';
+    return [width, Object.is(v.valueOf(), -0) ? '-0' : String(v)];
   }
   assert(v === null || v instanceof String || typeof v === 'boolean');
   return v;
