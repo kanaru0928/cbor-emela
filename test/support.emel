@@ -1,0 +1,13 @@
+import Lib.{Value}
+import Std.Bytes
+
+pub fn check(hex: String, expected: Value) {
+  data = Bytes.hex(hex)
+  assert Lib.parse(data, Bytes.size(data), 128) == expected
+  assert Lib.encode(expected, Bytes.size(data), 128) == data
+}
+
+pub fn normalize(input: String, output: String) {
+  value = Lib.parse(Bytes.hex(input), 1024, 128)
+  assert Bytes.to_hex(Lib.encode(value, 1024, 128)) == output
+}
