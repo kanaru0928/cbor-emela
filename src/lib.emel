@@ -6,6 +6,11 @@ pub error InvalidCbor
 
 pub enum Value {
   NullValue
+  Undefined
+  Simple(code: Int)
+  BigInteger(negative: Bool, magnitude: Bytes)
+  NaNBits(bits: Bytes)
+  Half(value: Float)
   Boolean(value: Bool)
   Integer(value: Int64)
   Single(value: Float)
@@ -14,6 +19,7 @@ pub enum Value {
   Text(value: String)
   ArrayValue(items: List[Value])
   ObjectValue(fields: List[(String, Value)])
+  MapValue(entries: List[(Value, Value)])
   Tagged(tag: Int64, item: Value)
 } derive Eq
 
@@ -80,30 +86,89 @@ fn read_text(body: Bytes, pos: Int, info: Int) -> (String, Int) fails InvalidCbo
 
 fn simple(body: Bytes, pos: Int, info: Int) -> (Value, Int) fails InvalidCbor {
   info match {
-    20 -> (Boolean(False), pos)
-    21 -> (Boolean(True), pos)
-    22 -> (NullValue, pos)
-    23 -> (NullValue, pos)
-    25 -> {
-      (bits, end) = read_bits(body, pos, 2, 0)
-      (Single(Ieee754.decode16(bits)), end)
+    20                -> (Boolean(False), pos)
+    21                -> (Boolean(True), pos)
+    22                -> (NullValue, pos)
+    23                -> (Undefined, pos)
+    24 -> {
+      code = byte(body, pos)
+      require(code >= 32)
+      (Simple(code), pos + 1)
     }
-    26 -> {
-      (bits, end) = read_bits(body, pos, 4, 0)
-      (Single(Ieee754.decode32(bits)), end)
+    _ where info >= 25 && info <= 27 -> {
+      (bits, end) = read_bits(body, pos, Int.shift_left(1, info - 24), 0)
+      x = info match {
+        25 -> Ieee754.decode16(bits)
+        26 -> Ieee754.decode32(bits)
+        _  -> Ieee754.decode64(bits)
+      }
+      value = if Float.is_nan(x) {
+        NaNBits(Bytes.slice(body, pos, end))
+      } else {
+        info match {
+          25 -> Half(x)
+          26 -> Single(x)
+          _  -> Double(x)
+        }
+      }
+      (value, end)
     }
-    27 -> {
-      (bits, end) = read_bits(body, pos, 8, 0)
-      (Double(Ieee754.decode64(bits)), end)
-    }
-    _  -> fail InvalidCbor
+    _ where info < 20 -> (Simple(info), pos)
+    _                 -> fail InvalidCbor
   }
+}
+
+# CBOR stores -1 - n for negative integers, including tag 3.
+fn integer(negative: Bool, data: Bytes, start: Int) -> Value fails InvalidCbor {
+  size = Bytes.size(data) - start
+  if size > 0 && byte(data, start) == 0 {
+    integer(negative, data, start + 1)
+  } else if size > 8 || (size == 8 && byte(data, start) >= 128) {
+    BigInteger(negative, if start == 0 { data } else { Bytes.slice(data, start, Bytes.size(data)) })
+  } else {
+    (n, _) = read_bits(data, start, size, 0)
+    Integer(if negative { Int64.bit_not(n) } else { n })
+  }
+}
+
+fn tagged(tag: Int64, value: Value) -> Value fails InvalidCbor {
+  (tag, value) match {
+    (0, Text(_))      -> Tagged(tag, value)
+    (0, _)            -> fail InvalidCbor
+    (1, item) -> {
+      valid = item match {
+        Integer(_)       -> True
+        BigInteger(_, _) -> True
+        Half(_)          -> True
+        Single(_)        -> True
+        Double(_)        -> True
+        NaNBits(_)       -> True
+        _                -> False
+      }
+      require(valid)
+      Tagged(tag, item)
+    }
+    (2, Binary(data)) -> integer(False, data, 0)
+    (3, Binary(data)) -> integer(True, data, 0)
+    _                 -> Tagged(tag, value)
+  }
+}
+
+fn map_value(entries: List[(Value, Value)]) -> Value {
+  fields = List.filter_map(
+    entries,
+    |(key, value)| key match {
+      Text(name) -> Some((name, value))
+      _          -> None
+    },
+  )
+  if List.length(fields) == List.length(entries) { ObjectValue(fields) } else { MapValue(entries) }
 }
 
 # None denotes an indefinite count. Only completed children are stored.
 enum Frame {
   Sequence(Option[Int], List[Value])
-  Fields(Option[Int], List[(String, Value)], Set[String], Option[String])
+  Fields(Option[Int], List[(Value, Value)], Set[String], Option[Value])
   Tag(Int64)
 }
 
@@ -126,7 +191,7 @@ fn read(body: Bytes, pos: Int, depth: Int, frames: List[Frame], ready: Option[Va
       require(pos == Bytes.size(body))
       value
     }
-    (Some(value), [Tag(tag), ..rest]) -> read(body, pos, depth + 1, rest, Some(Tagged(tag, value)))
+    (Some(value), [Tag(tag), ..rest]) -> read(body, pos, depth + 1, rest, Some(tagged(tag, value)))
     (Some(value), [Sequence(count, items), ..rest]) -> {
       frame = Sequence(decrement(count), [value, ..items])
       read(body, pos, depth, [frame, ..rest], None)
@@ -135,22 +200,22 @@ fn read(body: Bytes, pos: Int, depth: Int, frames: List[Frame], ready: Option[Va
       frame = Fields(decrement(count), [(key, value), ..fields], seen, None)
       read(body, pos, depth, [frame, ..rest], None)
     }
-    (Some(_), _)                      -> fail InvalidCbor
+    (Some(key), [Fields(count, fields, seen, None), ..rest]) -> {
+      # A single entry cannot have duplicates. Avoid re-encoding deeply nested singleton keys.
+      next = if count == Some(1) && fields == [] {
+        seen
+      } else {
+        id = Bytes.to_hex(encode(key, Bytes.size(body), depth))
+        require(!Set.contains(seen, id))
+        Set.insert(seen, id)
+      }
+      read(body, pos, depth, [Fields(count, fields, next, Some(key)), ..rest], None)
+    }
     (None, [Sequence(count, items), ..rest]) where done(body, pos, count) -> {
       read(body, after_end(pos, count), depth + 1, rest, Some(ArrayValue(List.reverse(items))))
     }
-    (None, [Fields(count, fields, seen, None), ..rest]) -> {
-      if done(body, pos, count) {
-        read(body, after_end(pos, count), depth + 1, rest, Some(ObjectValue(List.reverse(fields))))
-      } else {
-        require(depth > 0)
-        head = byte(body, pos)
-        require(head / 32 == 3)
-        (key, end) = read_text(body, pos + 1, head % 32)
-        require(!Set.contains(seen, key))
-        frame = Fields(count, fields, Set.insert(seen, key), Some(key))
-        read(body, end, depth, [frame, ..rest], None)
-      }
+    (None, [Fields(count, fields, _, None), ..rest]) where done(body, pos, count) -> {
+      read(body, after_end(pos, count), depth + 1, rest, Some(map_value(List.reverse(fields))))
     }
     (None, _) -> {
       require(depth > 0)
@@ -173,7 +238,10 @@ fn read(body: Bytes, pos: Int, depth: Int, frames: List[Frame], ready: Option[Va
         (tag, end) = argument(body, start, info)
         read(body, end, depth - 1, [Tag(tag), ..frames], None)
       } else {
-        (item, end) = if major <= 1 {
+        (item, end) = if major <= 1 && info == 27 {
+          require(Bytes.size(body) - start >= 8)
+          (integer(major == 1, Bytes.slice(body, start, start + 8), 0), start + 8)
+        } else if major <= 1 {
           (n, offset) = argument(body, start, info)
           (Integer(if major == 0 { n } else { Int64.bit_not(n) }), offset)
         } else if major == 7 {
@@ -246,6 +314,8 @@ fn write_text(out: Output, text: String) -> Output fails InvalidCbor {
 enum Work {
   Item(Value, Int)
   Items(List[Value], Int)
+  Entries(List[(Value, Value)], Int, Set[String])
+  KeyEnd(List[Bytes], Set[String], Value, List[(Value, Value)], Int)
   Pairs(List[(String, Value)], Int, Set[String])
 }
 
@@ -254,6 +324,21 @@ fn write(out: Output, work: List[Work]) -> Bytes fails InvalidCbor {
     []                                -> Bytes.concat(List.reverse(out.parts))
     [Items([], _), ..rest]            -> write(out, rest)
     [Items([x, ..xs], depth), ..rest] -> write(out, [Item(x, depth), Items(xs, depth), ..rest])
+    [Entries([], _, _), ..rest]       -> write(out, rest)
+    [Entries([(key, x)], depth, seen), ..rest] where Set.is_empty(seen) -> {
+      write(out, [Item(key, depth), Item(x, depth), ..rest])
+    }
+    [Entries([(key, x), ..xs], depth, seen), ..rest] -> {
+      finish = KeyEnd(out.parts, seen, x, xs, depth)
+      write(Output(out.left, []), [Item(key, depth), finish, ..rest])
+    }
+    [KeyEnd(parts, seen, x, xs, depth), ..rest] -> {
+      key = Bytes.concat(List.reverse(out.parts))
+      id = Bytes.to_hex(key)
+      require(!Set.contains(seen, id))
+      next = Entries(xs, depth, Set.insert(seen, id))
+      write(Output(out.left, [key, ..parts]), [Item(x, depth), next, ..rest])
+    }
     [Pairs([], _, _), ..rest]         -> write(out, rest)
     [Pairs([(key, x), ..xs], depth, seen), ..rest] -> {
       require(depth > 0 && !Set.contains(seen, key))
@@ -271,20 +356,63 @@ fn write(out: Output, work: List[Work]) -> Bytes fails InvalidCbor {
           next = header(out, 5, Int64.from_int(List.length(fields)))
           write(next, [Pairs(fields, depth - 1, Set.empty()), ..rest])
         }
-        Tagged(tag, item) -> write(header(out, 6, tag), [Item(item, depth - 1), ..rest])
-        NullValue         -> write(emit(out, 246, 0, 0), rest)
-        Boolean(b)        -> write(emit(out, if b { 245 } else { 244 }, 0, 0), rest)
+        MapValue(entries) -> {
+          next = header(out, 5, Int64.from_int(List.length(entries)))
+          write(next, [Entries(entries, depth - 1, Set.empty()), ..rest])
+        }
+        Undefined  -> write(emit(out, 247, 0, 0), rest)
+        Simple(code) -> {
+          require((code >= 0 && code < 20) || (code >= 32 && code <= 255))
+          write(header(out, 7, Int64.from_int(code)), rest)
+        }
+        NaNBits(bits) -> {
+          info = Bytes.size(bits) match {
+            2 -> 25
+            4 -> 26
+            8 -> 27
+            _ -> fail InvalidCbor
+          }
+          (decoded, _) = simple(bits, 0, info)
+          require(decoded == value)
+          write(append(emit(out, 224 + info, 0, 0), bits), rest)
+        }
+        Half(x)    -> write(emit(out, 249, Ieee754.encode16(x), 2), rest)
+        BigInteger(negative, data) -> {
+          n = integer(negative, data, 0)
+          n match {
+            BigInteger(_, bytes) -> {
+              base = if negative { 1 } else { 0 }
+              if Bytes.size(bytes) == 8 {
+                write(append(emit(out, base * 32 + 27, 0, 0), bytes), rest)
+              } else {
+                write(
+                  header(out, 6, Int64.from_int(base + 2)),
+                  [Item(Binary(bytes), depth - 1), ..rest],
+                )
+              }
+            }
+            _ -> write(out, [Item(n, depth), ..rest])
+          }
+        }
+        Tagged(tag, item) -> {
+          tagged(tag, item) match {
+            Tagged(_, _) -> write(header(out, 6, tag), [Item(item, depth - 1), ..rest])
+            n            -> write(out, [Item(n, depth), ..rest])
+          }
+        }
+        NullValue  -> write(emit(out, 246, 0, 0), rest)
+        Boolean(b) -> write(emit(out, if b { 245 } else { 244 }, 0, 0), rest)
         Integer(n) -> {
           next = if n < 0 { header(out, 1, Int64.bit_not(n)) } else { header(out, 0, n) }
           write(next, rest)
         }
-        Single(x)         -> write(emit(out, 250, Ieee754.encode32(x), 4), rest)
-        Double(x)         -> write(emit(out, 251, Ieee754.encode64(x), 8), rest)
+        Single(x)  -> write(emit(out, 250, Ieee754.encode32(x), 4), rest)
+        Double(x)  -> write(emit(out, 251, Ieee754.encode64(x), 8), rest)
         Binary(data) -> {
           next = header(out, 2, Int64.from_int(Bytes.size(data)))
           write(append(next, data), rest)
         }
-        Text(s)           -> write(write_text(out, s), rest)
+        Text(s)    -> write(write_text(out, s), rest)
       }
     }
   }

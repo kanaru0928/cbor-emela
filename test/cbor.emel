@@ -1,6 +1,12 @@
 import Lib.{
   Value,
   Integer,
+  Half,
+  NaNBits,
+  Undefined,
+  Simple,
+  MapValue,
+  BigInteger,
   Single,
   Double,
   NullValue,
@@ -51,7 +57,11 @@ fn integers() {
 @test
 fn values() {
   check("83f4f5f6", ArrayValue([Boolean(False), Boolean(True), NullValue]))
-  normalize("f7", "f6")
+  check("f7", Undefined)
+  check("e0", Simple(0))
+  check("f3", Simple(19))
+  check("f820", Simple(32))
+  check("f8ff", Simple(255))
   check("40", Binary(Bytes.empty()))
   check("4401020304", Binary(Bytes.hex("01020304")))
   check("60", Text(""))
@@ -82,15 +92,13 @@ fn indefinite_lengths() {
 
 @test
 fn floats() {
-  assert Lib.parse(Bytes.hex("f93c00"), 3, 1) == Single(1.0)
-  normalize("f93c00", "fa3f800000")
-  normalize("f98000", "fa80000000")
-  normalize("f90001", "fa33800000")
-  normalize("f90400", "fa38800000")
-  normalize("f97bff", "fa477fe000")
-  normalize("f97c00", "fa7f800000")
-  normalize("f9fc00", "faff800000")
-  normalize("f97e00", "fa7fc00000")
+  check("f93c00", Half(1.0))
+  List.each(
+    ["f98000", "f90001", "f90400", "f97bff", "f97c00", "f9fc00", "f97e00"],
+    |hex| normalize(hex, hex),
+  )
+  assert Bytes.to_hex(Lib.encode(Half(1.00048828125), 3, 1)) == "f93c00"
+  assert Bytes.to_hex(Lib.encode(Half(1.00146484375), 3, 1)) == "f93c02"
   check("fa47c35000", Single(100000.0))
   check("fb3ff199999999999a", Double(1.1))
   check("fbc010666666666666", Double(-4.1))
@@ -124,4 +132,46 @@ fn binary32_rounding() {
   assert Bytes.to_hex(Lib.encode(Single(1.000000178813934326171875), 5, 1)) == "fa3f800002"
   assert Bytes.to_hex(Lib.encode(Single(1.0e300), 5, 1)) == "fa7f800000"
   assert Bytes.to_hex(Lib.encode(Single(-1.0e-300), 5, 1)) == "fa80000000"
+}
+
+@test
+fn large_integers() {
+  check("1b8000000000000000", BigInteger(False, Bytes.hex("8000000000000000")))
+  check("3bffffffffffffffff", BigInteger(True, Bytes.hex("ffffffffffffffff")))
+  check("c249010000000000000000", BigInteger(False, Bytes.hex("010000000000000000")))
+  check("c349010000000000000000", BigInteger(True, Bytes.hex("010000000000000000")))
+  normalize("c240", "00")
+  normalize("c34100", "20")
+  normalize("c2420018", "1818")
+  normalize("c349008000000000000000", "3b8000000000000000")
+  normalize("c24a00010000000000000000", "c249010000000000000000")
+}
+
+@test
+fn map_keys() {
+  check("a201020304", MapValue([(Integer(1), Integer(2)), (Integer(3), Integer(4))]))
+  check(
+    "a26161018100f6",
+    MapValue([(Text("a"), Integer(1)), (ArrayValue([Integer(0)]), NullValue)]),
+  )
+  normalize("bf41ff00ff", "a141ff00")
+  normalize("bfa10001f7ff", "a1a10001f7")
+}
+
+@test
+fn nan_bits() {
+  check("f97d1f", NaNBits(Bytes.hex("7d1f")))
+  check("f9fe01", NaNBits(Bytes.hex("fe01")))
+  check("faffbd3eb2", NaNBits(Bytes.hex("ffbd3eb2")))
+  check("fb7ff47eaa6bb744df", NaNBits(Bytes.hex("7ff47eaa6bb744df")))
+  assert Lib.encode(Half(0.0 / 0.0), 3, 1) == Bytes.hex("f97e00")
+}
+
+@test
+fn date_tags() {
+  check("c074323032362d31322d32395431323a30303a30305a", Tagged(0, Text("2026-12-29T12:00:00Z")))
+  check("c120", Tagged(1, Integer(-1)))
+  check("c1f93e00", Tagged(1, Half(1.5)))
+  check("c1fa3fc00000", Tagged(1, Single(1.5)))
+  check("c1fb3ff8000000000000", Tagged(1, Double(1.5)))
 }

@@ -1,4 +1,4 @@
-import Lib.{InvalidCbor, Tagged, NullValue, ObjectValue}
+import Lib.{NaNBits, Text, InvalidCbor, Tagged, Simple, MapValue, Integer, NullValue, ObjectValue}
 import Std.Bytes
 
 fn reject(hex: String) {
@@ -24,13 +24,22 @@ fn malformed() {
       "3f",
       "df",
       "ff",
-      "f0",
       "f814",
       "f818",
+      "f81f",
+      "f8",
+      "a20100180101",
+      "a28100009f00ff01",
+      "bf8101ff",
       "fc",
       "f900",
       "fa0000",
       "fb00000000",
+      "c000",
+      "c0a1616100",
+      "c1a1616100",
+      "c180",
+      "c16178",
       "c1",
       "c1ff",
       "8201",
@@ -39,8 +48,6 @@ fn malformed() {
       "a16178",
       "bf6178ff",
       "bf617801",
-      "a10100",
-      "bf41ff00ff",
       "a2617801617802",
       "bf6178017f6178ff02ff",
       "5f6161ff",
@@ -65,8 +72,6 @@ fn malformed() {
 fn overflow_and_impossible_lengths() {
   List.each(
     [
-      "1b8000000000000000",
-      "3b8000000000000000",
       "db800000000000000000",
       "5affffffff",
       "7a7fffffff",
@@ -83,7 +88,21 @@ fn overflow_and_impossible_lengths() {
 
 @test
 fn invalid_values() {
-  values = [Tagged(-1, NullValue), ObjectValue([("x", NullValue), ("x", NullValue)])]
+  values = [
+    Tagged(0, Integer(0)),
+    Tagged(1, Text("x")),
+    NaNBits(Bytes.hex("ff")),
+    NaNBits(Bytes.hex("7c00")),
+    NaNBits(Bytes.hex("00000000")),
+    NaNBits(Bytes.hex("3ff0000000000000")),
+    Simple(-1),
+    Simple(20),
+    Simple(24),
+    Simple(256),
+    MapValue([(Integer(1), NullValue), (Integer(1), NullValue)]),
+    Tagged(-1, NullValue),
+    ObjectValue([("x", NullValue), ("x", NullValue)]),
+  ]
   List.each(values, |value| {
     result = Some(Lib.encode(value, 10, 2)) escape { InvalidCbor -> None }
     assert result == None

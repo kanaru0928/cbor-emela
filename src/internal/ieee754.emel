@@ -10,6 +10,10 @@ pub fn decode64(bits: Int64) -> Float {
   decode(bits, 52, 1023)
 }
 
+pub fn encode16(x: Float) -> Int64 {
+  encode(x, 10, 15)
+}
+
 pub fn encode32(x: Float) -> Int64 {
   encode(x, 23, 127)
 }
@@ -77,8 +81,8 @@ fn significand(x: Float, width: Int) -> Int64 {
     low = Float.floor((high - Float.from_int(whole)) * 67108864.0)
     Int64.shift_left(Int64.from_int(whole), 26) + Int64.from_int(low)
   } else {
-    # Binary32 rounds to nearest, breaking ties toward an even significand.
-    scaled = x * 8388608.0
+    # Binary16 and binary32 round to nearest, breaking ties toward an even significand.
+    scaled = scale(x, width)
     whole = Float.floor(scaled)
     rest = scaled - Float.from_int(whole)
     if rest > 0.5 || (rest == 0.5 && whole % 2 == 1) {

@@ -8,8 +8,8 @@ fn cannot_encode(value: Value, size: Int, depth: Int) {
 
 @test
 fn limits() {
-  value = Tagged(1, ArrayValue([ObjectValue([("x", Text("水"))])]))
-  body = Bytes.hex("c181a1617863e6b0b4")
+  value = Tagged(16, ArrayValue([ObjectValue([("x", Text("水"))])]))
+  body = Bytes.hex("d081a1617863e6b0b4")
   assert Lib.parse(body, 9, 4) == value
   assert Lib.encode(value, 9, 4) == body
   List.each([(8, 4), (9, 3), (0, 4), (-1, 4), (9, 0), (9, -1)], |(size, depth)| {
@@ -25,7 +25,7 @@ fn limits() {
 
 @test
 fn deep_tags() {
-  tags = List.map(List.range(0, 10000), |_| Bytes.hex("c1"))
+  tags = List.map(List.range(0, 10000), |_| Bytes.hex("d0"))
   body = Bytes.append(Bytes.concat(tags), Bytes.hex("00"))
   value = Lib.parse(body, 10001, 10001)
   assert Lib.encode(value, 10001, 10001) == body
@@ -43,4 +43,25 @@ fn wide_array() {
   body = Bytes.append(Bytes.hex("9a00010000"), Bytes.concat(items))
   value = Lib.parse(body, 65541, 2)
   assert Lib.encode(value, 65541, 2) == body
+}
+
+@test
+fn deep_map_keys() {
+  keys = List.map(List.range(0, 10000), |_| Bytes.hex("a1"))
+  values = List.map(List.range(0, 10001), |_| Bytes.hex("00"))
+  body = Bytes.append(Bytes.concat(keys), Bytes.concat(values))
+  value = Lib.parse(body, 20001, 10001)
+  assert Lib.encode(value, 20001, 10001) == body
+  cannot_encode(value, 20001, 10000)
+}
+
+@test
+fn bignum_limits() {
+  body = Bytes.hex("c249010000000000000000")
+  value = Lib.parse(body, 11, 2)
+  assert Lib.encode(value, 11, 2) == body
+  cannot_encode(value, 10, 2)
+  cannot_encode(value, 11, 1)
+  result = Some(Lib.parse(body, 11, 1)) escape { InvalidCbor -> None }
+  assert result == None
 }
