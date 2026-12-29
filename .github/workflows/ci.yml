@@ -12,16 +12,20 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
-      - uses: emela-lang/setup-emela@98b35a606efe083f352e5581b74323b98a192cd1 # v1.3.0
+      - uses: emela-lang/setup-emela@v1
         with:
           version: 0.29.2
       - run: emela check
       - run: emela test
       - name: Measure CBOR Appendix A coverage
-        run: python3 scripts/vector_coverage.py
+        shell: bash
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/cbor/test-vectors/aba89b653e484bc8573c22f3ff35641d79dfd8c1/appendix_a.json -o appendix_a.json
+          echo '80e78dc2f53cfdc9836094791d09e84c6818edf380f7cdd4be26a5c2dc4e9f3a  appendix_a.json' | sha256sum --check
+          emela run src/internal/vector_coverage.emel < appendix_a.json | tee -a "$GITHUB_STEP_SUMMARY"
